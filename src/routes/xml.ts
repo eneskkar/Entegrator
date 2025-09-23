@@ -3,7 +3,7 @@ import { Router } from "express";
 import axios from "axios";
 import { prisma } from "../prisma";
 import { parseXml, extractItems, normalizeItem, GuessMap } from "../services/xmlIngest";
-import { pushProducts } from "../adapters/trendyol";
+import { pushProductsToShop } from "../adapters/shop";
 
 const router = Router();
 
@@ -25,7 +25,7 @@ router.post("/ingest", async (req, res) => {
       return res.status(400).json({ error: "tenantId, channelId, url gerekli" });
     }
 
-    // Kanal bilgisi (Trendyol mock push için gerekebilir)
+    // Kanal bilgisi
     const channel = await prisma.channel.findFirst({
       where: { id: channelId, tenantId },
     });
@@ -38,61 +38,59 @@ router.post("/ingest", async (req, res) => {
     // Parse + extract + normalize
     const root = parseXml(xml);
     const rawItems = extractItems(root);
-    const mapped = rawItems
-      .map(normalizeItem)
-      .filter(Boolean) as GuessMap[];
+    const mapped = rawItems.map(normalizeItem).filter(Boolean) as GuessMap[];
 
-    // (Opsiyonel) DB'ye yaz - basit örnek: Product + tek variant
+    // (Opsiyonel) DB'ye yaz - Product + tek variant (SKU tekilleştirme dahil)
     let savedCount = 0;
+
     if (save && mapped.length) {
-      for (const m of mapped) {
-        await prisma.product.upsert({
-          where: { tenantId_name: { tenantId, name: m.name } }, // bu unique composite yoksa aşağıdaki modele bak
-          update: {
-            brand: m.brand || undefined,
-            variants: {
-              upsert: {
-                where: { sku: m.sku },
-                update: { 
-                    price: m.price, 
-                    stock: m.stock, 
-                    barcode: m.barcode || undefined,
-                    attrs: m.attrs || undefined, 
-                },
-                create: {
-                  sku: m.sku,
-                  price: m.price,
-                  stock: m.stock,
-                  barcode: m.barcode || undefined,
-                  attrs: m.attrs || undefined, // JSONB
-                },
-              },
-            },
-          },
+      // 1) Aynı SKU tekrarlarını ayıkla (son gelen kazanır)
+      const bySku = new Map<string, GuessMap>();
+      for (const m of mapped) bySku.set(m.sku, m);
+
+      for (const m of bySku.values()) {
+        // 2) Ürünü upsert et (variants yok)
+        const product = await prisma.product.upsert({
+          where: { tenantId_name: { tenantId, name: m.name } }, // composite unique önerilir
+          update: { brand: m.brand || undefined },
           create: {
             tenantId,
             name: m.name,
             brand: m.brand || undefined,
-            variants: {
-              create: {
-                sku: m.sku,
-                price: m.price,
-                stock: m.stock,
-                barcode: m.barcode || undefined,
-                attrs: m.attrs || undefined, 
-              },
-            },
           },
-          include: { variants: true },
+          select: { id: true }, // productId lazım
         });
+
+        // 3) Varyantı global SKU’ya göre upsert et ve ürüne bağla
+        await prisma.productVariant.upsert({
+          where: { sku: m.sku }, // sku @unique olmalı
+          update: {
+            productId: product.id, // farklı üründeyse bile bu ürüne bağla
+            price: m.price,
+            stock: m.stock,
+            barcode: m.barcode || undefined,
+            attrs: m.attrs || undefined,
+          },
+          create: {
+            productId: product.id,
+            sku: m.sku,
+            price: m.price,
+            stock: m.stock,
+            barcode: m.barcode || undefined,
+            attrs: m.attrs || undefined,
+          },
+        });
+
         savedCount++;
       }
     }
 
-    // Trendyol mock push (gerçekte burada adapter mapping'i detaylanacak)
+    // Push (kanal tipine göre adapter seçimi)
     let pushResult: any = null;
+
     if (push && mapped.length) {
-         const payload = (mapped as any[]).map((m) => ({
+      // Ortak payload (MappedProduct[])
+      const payload = mapped.map((m) => ({
         name: m.name,
         brand: m.brand,
         variants: [
@@ -102,18 +100,21 @@ router.post("/ingest", async (req, res) => {
             price: m.price,
             stock: m.stock,
             currency: "TRY",
-            attrs: m.attrs, // kategori/açıklama/görseller vs. burada taşınır
+            attrs: m.attrs, // kategori/açıklama/görseller vs.
           },
         ],
       }));
-      pushResult = await pushProducts(
-        {
-          apiKey: channel.apiKey,
-          apiSecret: channel.apiSecret || undefined,
-          sellerId: channel.sellerId || undefined,
-        },
-        payload
-      );
+
+      // type güvenliği açısından normalize edelim (SHOP / TRENDYOL bekleniyor)
+      const type = (channel.type || "").toUpperCase();
+      const BATCH = Number(process.env.PUSH_BATCH_SIZE || 100);
+
+      if (type === "SHOP") {
+        // Shop server kendi API’sine uygun sonucu dönecek
+        pushResult = await pushProductsToShop(payload);
+      }  else {
+        throw new Error(`Desteklenmeyen kanal tipi: ${channel.type}`);
+      }
     }
 
     res.json({
@@ -140,7 +141,6 @@ router.get("/peek", async (req, res) => {
 
     const root = parseXml(xml);
     const items = extractItems(root);
-    
 
     if (!items.length) return res.json({ ok: true, count: 0, note: "ürün bulunamadı" });
 
