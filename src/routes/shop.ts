@@ -23,7 +23,7 @@ router.post("/push", async (req, res) => {
       return res.status(400).json({ error: "tenantId, channelId, products gerekli" });
     }
 
-    const result = await pushProductsToShop(products);
+    const result = await pushProductsToShop(tenantId, products);
 
     // Trendyol’dakiyle aynı desen: SyncLog yaz
     const ops: Promise<any>[] = [];
