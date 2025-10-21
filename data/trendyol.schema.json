@@ -1,0 +1,17 @@
+{
+  "categories": [
+    {"id":"TY-100000","name":"Elektronik","parentId":null},
+    {"id":"TY-100001","name":"Cep Telefonu","parentId":"TY-100000","leaf":true},
+    {"id":"TY-100010","name":"Ekran Koruyucu","parentId":"TY-100000","leaf":true}
+  ],
+  "attributes": {
+    "TY-100001": [
+      {"attrId":"BRAND","name":"Marka","required":true,"type":"select"},
+      {"attrId":"COLOR","name":"Renk","required":false,"type":"select","values":{"BLACK":"Siyah","WHITE":"Beyaz"}}
+    ],
+    "TY-100010": [
+      {"attrId":"COMPATIBLE_MODEL","name":"Uyumlu Model","required":true,"type":"text"},
+      {"attrId":"MATERIAL","name":"Malzeme","required":false,"type":"select","values":{"GLASS":"Cam"}}
+    ]
+  }
+}

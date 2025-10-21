@@ -69,9 +69,206 @@ model SyncLog {
   tenantId  String
   channelId String
   sku       String
-  status    String   // SUCCESS | ERROR
+  status    String // SUCCESS | ERROR
   message   String?
   createdAt DateTime @default(now())
+
   @@index([tenantId, channelId, sku, createdAt])
 }
 
+model InternalCategory {
+  id           String    @id @default(cuid())
+  path         String    @unique // Örn: "Elektronik>Telefon>Cep Telefonu"
+  name         String // Leaf adı (path'in son segmenti)
+  parentPath   String? // null ise root
+  leaf         Boolean   @default(false)
+  version      Int       @default(1)
+  deprecatedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  synonyms    Synonym[]
+  bannedTerms BannedTerm[]
+  hints       HintAttribute[]
+  maps        CategoryMap[]
+
+  attributeMaps  AttributeMap[]
+  repricingRules RepricingRule[] @relation("IC_to_RepricingRule")
+}
+
+model Synonym {
+  id                 String           @id @default(cuid())
+  term               String
+  weight             Int              @default(30) // eş anlam ağırlığı
+  internalCategoryId String
+  createdAt          DateTime         @default(now())
+  category           InternalCategory @relation(fields: [internalCategoryId], references: [id])
+
+  @@index([term])
+}
+
+model BannedTerm {
+  id                 String           @id @default(cuid())
+  term               String
+  internalCategoryId String
+  createdAt          DateTime         @default(now())
+  category           InternalCategory @relation(fields: [internalCategoryId], references: [id])
+
+  @@index([term])
+}
+
+model HintAttribute {
+  id                 String           @id @default(cuid())
+  key                String // örn: "imei", "ram", "screen", "color"
+  weight             Int              @default(3)
+  internalCategoryId String
+  createdAt          DateTime         @default(now())
+  category           InternalCategory @relation(fields: [internalCategoryId], references: [id])
+}
+
+model CategoryMap {
+  id                 String           @id @default(cuid())
+  internalCategoryId String
+  channel            String // 'trendyol' | 'hepsiburada' | 'n11' | 'pttavm'
+  channelCategoryId  String
+  version            Int              @default(1)
+  updatedAt          DateTime         @updatedAt
+  category           InternalCategory @relation(fields: [internalCategoryId], references: [id])
+
+  @@unique([internalCategoryId, channel])
+}
+
+model AutoMappingLog {
+  id          String   @id @default(cuid())
+  tenantId    String
+  xmlCategory String // ham (normalize edilmemiş)
+  normalized  String
+  decidedPath String // InternalCategory.path
+  score       Int
+  confidence  String // 'HIGH' | 'MEDIUM' | 'LOW'
+  channel     String? // (Sprint 2'de kullanacağız)
+  createdAt   DateTime @default(now())
+}
+
+model ChannelCategoryAttribute {
+  id                String   @id @default(cuid())
+  channel           String // 'trendyol' | 'hepsiburada' | 'n11' | 'pttavm'
+  channelCategoryId String
+  channelAttrId     String // kanalın attribute/field ID'si
+  name              String
+  required          Boolean  @default(false)
+  type              String? // text|select|number|bool|multiselect
+  valuesJson        Json? // { "COLOR_RED": "Kırmızı", ... } gibi opsiyonel sabit değerler
+  updatedAt         DateTime @updatedAt
+
+  @@unique([channel, channelCategoryId, channelAttrId])
+  @@index([channel, channelCategoryId])
+}
+
+model AttributeMap {
+  id                 String   @id @default(cuid())
+  internalCategoryId String
+  normalizedAttr     String // "brand" | "color" | "size" | "material" | ...
+  channel            String
+  channelAttrId      String
+  valueMap           Json? // { "mavi": "COLOR_BLUE", "siyah": "COLOR_BLACK" } gibi
+  updatedAt          DateTime @updatedAt
+
+  category InternalCategory @relation(fields: [internalCategoryId], references: [id])
+
+  @@unique([internalCategoryId, channel, normalizedAttr])
+}
+
+model AttributeAlias {
+  id             String   @id @default(cuid())
+  normalizedAttr String // hedef: "color"
+  term           String // eş ad: "renk", "color", "renk bilgisi", "rnk" vb.
+  weight         Int      @default(10)
+  createdAt      DateTime @default(now())
+
+  @@index([term])
+}
+
+model Job {
+  id             String    @id @default(cuid())
+  tenantId       String
+  type           String // "PUBLISH"
+  channel        String // 'trendyol' | 'hepsiburada' | 'n11' | 'pttavm'
+  status         String // "PENDING" | "RUNNING" | "SUCCESS" | "FAILED"
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(3)
+  nextRunAt      DateTime? // backoff sonrası ne zaman tekrar denenecek
+  timeoutSec     Int       @default(30)
+  lastDurationMs Int?
+  deadAt         DateTime?
+  deadReason     String?
+  idempotencyKey String    @unique
+  payload        Json // adapter.publish'a gidecek body
+  productId      String? // (opsiyonel) kendi ürün ID'n
+  lastError      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+model ProductChannelLink {
+  id               String    @id @default(cuid())
+  productId        String
+  channel          String
+  remoteProductId  String?
+  remoteOfferId    String?
+  status           String // "PUBLISHED" | "FAILED" | "DRAFT"
+  lastRemoteStatus String? // "ACTIVE" | "PASSIVE" | "DELETED" | ...
+  lastPrice        Float?
+  lastStock        Int?
+  lastSyncAt       DateTime?
+  lastError        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([productId, channel])
+}
+
+model ChannelStatusLog {
+  id              String   @id @default(cuid())
+  productId       String?
+  channel         String
+  remoteProductId String?
+  remoteOfferId   String?
+  status          String?
+  price           Float?
+  stock           Int?
+  fetchedAt       DateTime @default(now())
+  rawJson         Json?
+}
+
+model ChannelCategory {
+  id                String   @id @default(cuid())
+  channel           String // 'trendyol' | 'hepsiburada' | 'n11' | 'pttavm'
+  channelCategoryId String
+  name              String
+  parentId          String?
+  path              String? // "Elektronik>Telefon>..." (provider hesaplar)
+  leaf              Boolean  @default(false)
+  version           Int      @default(1)
+  syncedAt          DateTime @default(now())
+
+  @@unique([channel, channelCategoryId])
+  @@index([channel, parentId])
+}
+
+model RepricingRule {
+  id                 String   @id @default(cuid())
+  tenantId           String
+  channel            String // trendyol | hepsiburada | ...
+  internalCategoryId String? // istersen kategoriye özel
+  marginPct          Float    @default(15) // %15 kâr marjı
+  roundStep          Float    @default(0.01) // 0.01, 0.10, 1.00 gibi
+  minPrice           Float? // opsiyonel alt sınır
+  maxPrice           Float? // opsiyonel üst sınır
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  category InternalCategory? @relation("IC_to_RepricingRule", fields: [internalCategoryId], references: [id])
+
+  @@index([tenantId, channel, internalCategoryId])
+}

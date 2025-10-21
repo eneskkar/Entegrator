@@ -1,7 +1,7 @@
 // src/routes/trendyol.ts
 import { Router } from "express";
 import { prisma } from "../prisma";
-import { healthCheck, pushProducts, MappedProduct } from "../adapters/trendyol";
+import { healthCheck, pushProducts, MappedProduct, applyCategoryNormalization } from "../adapters/trendyol";
 
 const router = Router();
 
@@ -111,6 +111,16 @@ router.get("/logs/:tenantId/:channelId", async (req, res) => {
   } catch (e: any) {
     console.error(e);
     res.status(500).json({ error: e?.message || "logs error" });
+  }
+});
+
+router.post("/preview", async (req, res) => {
+  try {
+    const { products } = req.body as { products: MappedProduct[] };
+    const mappedPayload = applyCategoryNormalization(products);
+    res.json({ ok: true, mappedPayload });
+  } catch (e:any) {
+    res.status(500).json({ error: e?.message || "preview error" });
   }
 });
 
